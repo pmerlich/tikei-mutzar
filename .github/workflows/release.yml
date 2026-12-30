@@ -35,5 +35,5 @@ jobs:
         run: |
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $files = @(Get-ChildItem dist/*Setup*.exe, dist/*.blockmap, dist/latest.yml | ForEach-Object FullName)
-          gh release create "v$v" @files --title $v --generate-notes --target $env:GITHUB_SHA
+          gh release create "v$v" @files --title $v --notes-file release-notes.md --target $env:GITHUB_SHA
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

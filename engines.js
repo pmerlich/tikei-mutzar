@@ -46,12 +46,13 @@ function kill(child) {
   if (WIN) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
   else child.kill('SIGTERM');
 }
-function run(exe, args, { input = '', cwd, signal, timeout = 60000 } = {}) {
+function run(exe, args, { input = '', cwd, signal, timeout = 60000, onLine } = {}) {
   return new Promise((ok, no) => {
     if (signal?.aborted) return no(new EngineError('cancelled'));
     const c = spawn(exe, args, { cwd, env: childEnv(), windowsHide: true, shell: false });
-    let out = '', err = '', why = '';
-    c.stdout.setEncoding('utf8').on('data', d => out += d); c.stderr.setEncoding('utf8').on('data', d => err += d);
+    let out = '', err = '', why = '', part = '';
+    const feed = d => { part += d; const l = part.split(/\r?\n/); part = l.pop(); for (const x of l) { let e; try { e = JSON.parse(x); } catch { continue; } try { onLine(e); } catch { } } };
+    c.stdout.setEncoding('utf8').on('data', d => { out += d; if (onLine) feed(d); }); c.stderr.setEncoding('utf8').on('data', d => err += d);
     const stop = w => { why = why || w; kill(c); }, t = setTimeout(() => stop('timeout'), timeout), ab = () => stop('cancelled');
     signal?.addEventListener('abort', ab, { once: true });
     const end = () => { clearTimeout(t); signal?.removeEventListener('abort', ab); };
@@ -113,40 +114,72 @@ function newest(dir, since, depth) {
   let best = null; const go = (d, n) => { let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of l) { const p = path.join(d, e.name); if (e.isDirectory()) { if (n > 0) go(p, n - 1); } else if (PIC.test(e.name)) { const s = fs.statSync(p); if (s.mtimeMs >= since - 2000 && s.size > 0 && (!best || s.mtimeMs > best.t)) best = { p, t: s.mtimeMs }; } } };
   go(dir, depth); return best?.p || null;
 }
-async function codex(exe, { prompt, images = [], picture, effort, signal, timeout }) {
+/* What happens during a request, in a form the window can show: [kind, text] */
+function codexStep(e) {
+  const t = e.item?.type || '';
+  if (e.type === 'thread.started') return ['start', ''];
+  if (e.type === 'item.started' && /image/i.test(t + (e.item.name || e.item.tool || ''))) return ['image', ''];
+  if (e.type === 'item.completed') {
+    if (t === 'reasoning') return ['think', e.item.text || ''];
+    if (t === 'agent_message') return ['say', e.item.text || ''];
+    if (t === 'error') return ['error', e.item.message || ''];
+    if (/image/i.test(t + (e.item.name || e.item.tool || ''))) return ['imaged', e.item.error?.message || ''];
+    if (t) return ['tool', e.item.command || e.item.name || e.item.tool || t];
+  }
+  if (e.type === 'turn.failed' || e.type === 'error') return ['error', e.error?.message || e.message || ''];
+  return null;
+}
+function claudeStep(state) {
+  return e => {
+    if (e.type === 'system' && e.subtype === 'init') return ['start', ''];
+    if (e.type === 'stream_event' && e.event?.delta?.type === 'text_delta') { state.n += e.event.delta.text.length; if (Date.now() - state.t < 700) return null; state.t = Date.now(); return ['write', String(state.n)]; }
+    if (e.type === 'assistant') { const th = (e.message?.content || []).filter(c => c.type === 'thinking'); if (th.length) return ['think', th.map(c => c.thinking || '').join('\n').trim()]; }
+    return null;
+  };
+}
+const teller = (onStep, f) => onStep ? e => { const s = f(e); if (s) onStep({ kind: s[0], text: String(s[1] || '').slice(0, 4000) }); } : undefined;
+/* Codex says that a picture was made, but it did not arrive whole, so no file was saved. An internet filter that swaps pictures does this. */
+function madeButLost(id) {
+  if (!id || !/^[\w-]+$/.test(id)) return false;
+  const root = path.join(codexHome(), 'sessions'), days = [0, 864e5].map(b => { const d = new Date(Date.now() - b); return path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')); });
+  for (const d of days) { let l = []; try { l = fs.readdirSync(d); } catch { continue; } for (const f of l) if (f.includes(id) && f.endsWith('.jsonl')) try { return lines(fs.readFileSync(path.join(d, f), 'utf8')).some(e => { const i = e.payload?.item; return i?.kind === 'image_gen.generation' && i.status === 'completed'; }); } catch { return false; } }
+  return false;
+}
+async function codex(exe, { prompt, images = [], picture, effort, signal, timeout, home, onStep }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikei-')), since = Date.now();
   try {
     const args = ['exec'];
     images.forEach((u, i) => { const f = fromDataURL(u), p = path.join(dir, `source-${i + 1}.${f.ext}`); fs.writeFileSync(p, Buffer.from(f.b64, 'base64')); args.push('-i', p); });
-    args.push('--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--color', 'never', '-s', 'read-only', '-C', dir);
+    args.push('--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--color', 'never', '-s', 'read-only', '-C', home || dir);
     if (effort) args.push('--effort', effort);
     args.push('-');
-    const r = await tolerant(exe, args, { '--ignore-user-config': 0, '--ignore-rules': 0, '--effort': 1, '--color': 1 }, { input: prompt, cwd: dir, signal, timeout });
+    const r = await tolerant(exe, args, { '--ignore-user-config': 0, '--ignore-rules': 0, '--effort': 1, '--color': 1 }, { input: prompt, cwd: home || dir, signal, timeout, onLine: teller(onStep, codexStep) });
     const ev = lines(r.out), text = ev.filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message').map(e => e.item.text).pop() || '';
     const bad = ev.filter(e => e.type === 'turn.failed' || e.type === 'error').map(e => e.error?.message || e.message || '').join(' ');
+    const id = ev.find(e => e.type === 'thread.started')?.thread_id;
     let file = null;
     if (picture) {
-      const root = path.join(codexHome(), 'generated_images'), id = ev.find(e => e.type === 'thread.started')?.thread_id;
+      const root = path.join(codexHome(), 'generated_images');
       if (id && /^[\w-]+$/.test(id)) file = newest(path.join(root, id), since, 1);
-      file = file || newest(path.join(dir, 'output'), since, 4);
+      for (const d of [home, dir]) if (d) file = file || newest(path.join(d, 'output'), since, 4) || newest(path.join(d, 'generated_images'), since, 2);
       if (!file) for (const e of ev) JSON.stringify(e, (k, v) => { if (typeof v === 'string' && PIC.test(v) && path.resolve(v).startsWith(root + path.sep) && fs.existsSync(v)) file = v; return v; });
-      if (file) return { image: `data:${mime(file)};base64,${fs.readFileSync(file).toString('base64')}`, text };
+      if (file) return { image: `data:${mime(file)};base64,${fs.readFileSync(file).toString('base64')}`, text, sid: id };
     }
-    if (r.code !== 0 || bad) throw new EngineError(classify(bad + ' ' + r.err), bad || r.err);
-    if (picture) throw new EngineError('nopic', text);
-    return { text };
+    if (r.code !== 0 || ev.some(e => e.type === 'turn.failed')) throw Object.assign(new EngineError(classify(bad + ' ' + r.err), bad || r.err), { sid: id });
+    if (picture) throw Object.assign(new EngineError(madeButLost(id) ? 'lost' : 'nopic', text), { sid: id });
+    return { text, sid: id };
   } finally { fs.rm(dir, { recursive: true, force: true }, () => { }); }
 }
-async function claude(exe, { prompt, images = [], system, effort = 'medium', signal, timeout }) {
+async function claude(exe, { prompt, images = [], system, effort = 'medium', signal, timeout, home, onStep }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikei-'));
   try {
     const content = images.map(u => { const f = fromDataURL(u); return { type: 'image', source: { type: 'base64', media_type: f.type, data: f.b64 } }; });
     content.push({ type: 'text', text: prompt });
-    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--model', 'opus', '--effort', effort, '--system-prompt', system];
-    const r = await tolerant(exe, args, { '--effort': 1, '--disable-slash-commands': 0, '--no-session-persistence': 0 }, { input: JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n', cwd: dir, signal, timeout });
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--include-partial-messages', ...(home ? [] : ['--no-session-persistence']), '--model', 'opus', '--effort', effort, '--system-prompt', system];
+    const r = await tolerant(exe, args, { '--effort': 1, '--disable-slash-commands': 0, '--no-session-persistence': 0, '--include-partial-messages': 0 }, { input: JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n', cwd: home || dir, signal, timeout, onLine: teller(onStep, claudeStep({ n: 0, t: 0 })) });
     const res = lines(r.out).filter(e => e.type === 'result').pop();
-    if (!res || res.is_error || r.code !== 0) { const t = `${res?.result || ''} ${(res?.errors || []).join(' ')} ${r.err}`; throw new EngineError(classify(t), t); }
-    return { text: res.result || '' };
+    if (!res || res.is_error || r.code !== 0) { const t = `${res?.result || ''} ${(res?.errors || []).join(' ')} ${r.err}`; throw Object.assign(new EngineError(classify(t), t), { sid: res?.session_id }); }
+    return { text: res.result || '', sid: res.session_id };
   } finally { fs.rm(dir, { recursive: true, force: true }, () => { }); }
 }
 async function ask(who, chosen, req) { const f = await locate(who, chosen); if (!f) throw new EngineError('missing'); return who === 'codex' ? codex(f.path, req) : claude(f.path, req); }

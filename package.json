@@ -1,6 +1,6 @@
 {
  "name": "tikei-mutzar",
- "version": "1.0.0",
+ "version": "1.1.0",
  "description": "Garment tech pack builder",
  "author": "pmerlich",
  "private": true,
@@ -23,6 +23,9 @@
   "repo": "tikei-mutzar"
  },
  "build": {
+  "releaseInfo": {
+   "releaseNotesFile": "release-notes.md"
+  },
   "appId": "com.tikeimutzar.app",
   "productName": "Tikei Mutzar",
   "directories": {

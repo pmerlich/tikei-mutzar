@@ -17,11 +17,13 @@ const saveSettings = p => { S = { ...settings(), ...p }; const t = sfile() + '.t
 const packDir = () => { const d = path.join(app.getPath('documents'), 'תיקי מוצר'); fs.mkdirSync(d, { recursive: true }); return d; };
 
 const own = (ch, f) => ipcMain.handle(ch, (e, ...a) => { if (e.senderFrame !== win?.webContents.mainFrame || !e.senderFrame.url.startsWith('app://ui/')) throw new Error('refused'); return f(...a); });
+/* sketches run in one fixed folder, so their conversations can be opened again in Codex or Claude Code */
+const chats = () => { const d = path.join(app.getPath('userData'), 'chats'); fs.mkdirSync(d, { recursive: true }); return d; };
 const jobs = new Map(), WHO = { gpt: 'codex', claude: 'claude' }, pathOf = w => settings().paths?.[w] || '';
 own('ask', async (id, who, q) => {
   if (!WHO[who]) throw new Error('refused'); const c = new AbortController(); jobs.set(id, c);
-  try { return { ok: true, ...await engines.ask(WHO[who], pathOf(who), { prompt: String(q.prompt), images: q.images || [], system: String(q.system || ''), picture: !!q.picture, effort: ['low', 'medium', 'high'].includes(q.effort) ? q.effort : undefined, timeout: 12 * 60000, signal: c.signal }) }; }
-  catch (e) { return { ok: false, code: e.code || 'failed', detail: e.detail || '' }; } finally { jobs.delete(id); }
+  try { return { ok: true, ...await engines.ask(WHO[who], pathOf(who), { prompt: String(q.prompt), images: q.images || [], system: String(q.system || ''), picture: !!q.picture, home: q.keep ? chats() : undefined, onStep: s => win?.webContents.send('step', { id, ...s }), effort: ['low', 'medium', 'high'].includes(q.effort) ? q.effort : undefined, timeout: 12 * 60000, signal: c.signal }) }; }
+  catch (e) { return { ok: false, code: e.code || 'failed', detail: e.detail || '', sid: e.sid }; } finally { jobs.delete(id); }
 });
 own('cancel', id => { jobs.get(id)?.abort(); });
 own('status', async () => { const [gpt, claude] = await Promise.all(['gpt', 'claude'].map(w => engines.status(WHO[w], pathOf(w)))); return { gpt, claude }; });
@@ -30,9 +32,15 @@ own('login', async who => {
   if (process.platform === 'win32') spawn('cmd.exe', ['/d', '/s', '/c', `"start "login" "${f.path}" ${a.join(' ')}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).unref(); else spawn(f.path, a, { detached: true, stdio: 'ignore' }).unref();
   return true;
 });
+/* the same conversation, in the original program */
+own('chat', async (who, sid) => {
+  const f = WHO[who] && /^[\w-]{8,64}$/.test(sid) && await engines.locate(WHO[who], pathOf(who)); if (!f) return false; const a = who === 'gpt' ? ['resume', sid] : ['--resume', sid], cwd = chats();
+  if (process.platform === 'win32') spawn('cmd.exe', ['/d', '/s', '/c', `"start "chat" /D "${cwd}" "${f.path}" ${a.join(' ')}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).unref(); else spawn(f.path, a, { cwd, detached: true, stdio: 'ignore' }).unref();
+  return true;
+});
 own('locate', async who => { if (!WHO[who]) return null; const r = await dialog.showOpenDialog(win, { title: 'בחירת הקובץ ' + WHO[who] + '.exe', properties: ['openFile'], filters: [{ name: WHO[who], extensions: ['exe'] }] }); if (r.canceled) return null; saveSettings({ paths: { ...settings().paths, [who]: r.filePaths[0] } }); return r.filePaths[0]; });
-own('settings', () => ({ prompt: settings().prompt || '', extra: settings().extra || '', tr: settings().tr || 'claude', version: app.getVersion(), update: updates?.get() }));
-own('set-settings', p => { const o = {}; for (const k of ['prompt', 'extra']) if (typeof p[k] === 'string') o[k] = p[k].slice(0, 60000); if (['gpt', 'claude'].includes(p.tr)) o.tr = p.tr; saveSettings(o); });
+own('settings', () => ({ prompt: settings().prompt || '', extra: settings().extra || '', tr: settings().tr || 'claude', trp: settings().trp || '', learned: settings().learned || [], version: app.getVersion(), update: updates?.get() }));
+own('set-settings', p => { const o = {}; for (const k of ['prompt', 'extra', 'trp']) if (typeof p[k] === 'string') o[k] = p[k].slice(0, 60000); if (['gpt', 'claude'].includes(p.tr)) o.tr = p.tr; if (Array.isArray(p.learned)) o.learned = p.learned.filter(x => typeof x?.he === 'string' && typeof x?.en === 'string').slice(0, 400).map(x => ({ he: x.he.slice(0, 600), en: x.en.slice(0, 600) })); saveSettings(o); });
 own('save', async (kind, name, data) => {
   const pdf = kind === 'pdf', ext = pdf ? 'pdf' : 'json', base = String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'pack';
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(packDir(), `${base}.${ext}`), filters: [{ name: pdf ? 'קובץ לאילוסטרייטור' : 'תיק מוצר', extensions: [ext] }] });

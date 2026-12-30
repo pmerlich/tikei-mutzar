@@ -1,13 +1,13 @@
 /* ---------- scene helpers ---------- */
 const K='#231f20',RED='#ed1f24',W=841.89,H=595.28;
-const clean=s=>String(s??'').replace(/[\u2013\u2014]/g,'-').replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[^\x20-\x7e\xa0-\xff]/g,'?');
+const clean=s=>String(s??'').replace(/[\u2013\u2014]/g,'-').replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/\r/g,'').replace(/[^\n\x20-\x7e\xa0-\xff]/g,'?');
 const tw=(s,size,b)=>{s=clean(s);let w=0;for(const c of s)w+=(FW[b?'b':'r'][c.charCodeAt(0)-32]||556);return w*size/1000};
 function wrap(s,size,b,max){const out=[];for(const para of clean(s).split('\n')){let l='';for(const w of para.split(' ')){const t=l?l+' '+w:w;if(l&&tw(t,size,b)>max){out.push(l);l=w}else l=t}out.push(l)}return out}
 function xf(d,sx,sy,tx,ty){let n=0;return d.replace(/-?\d+(?:\.\d+)?/g,v=>{n++;return (n%2?v*sx+tx:v*sy+ty).toFixed(2)})}
 class Page{constructor(name){this.name=name;this.o=[]}
  path(d,o={}){this.o.push({t:'p',d,...o});return this}
  rect(x,y,w,h,o={}){return this.path(`M${x} ${y}L${x+w} ${y}L${x+w} ${y+h}L${x} ${y+h}Z`,{stroke:K,w:1,...o})}
- text(x,y,s,size,o={}){s=clean(s);if(!s)return this;const w=tw(s,size,o.b);let X=x;if(o.a==='m')X-=w/2;if(o.a==='e')X-=w;this.o.push({t:'t',x:o.rot?x:X,y,s,size,b:!!o.b,c:o.c||K,rot:o.rot||0});return this}
+ text(x,y,s,size,o={}){s=clean(s).replace(/\n/g,' ');if(!s)return this;const w=tw(s,size,o.b);let X=x;if(o.a==='m')X-=w/2;if(o.a==='e')X-=w;this.o.push({t:'t',x:o.rot?x:X,y,s,size,b:!!o.b,c:o.c||K,rot:o.rot||0});return this}
  img(im,x,y,w,h){const k=Math.min(w/im.w,h/im.h),a=im.w*k,b=im.h*k;this.o.push({t:'i',im,x:x+(w-a)/2,y:y+(h-b)/2,w:a,h:b});return this}
  art(a,x,y,w,h){if(!a.parts)return this.img(a,x,y,w,h);const k=Math.min(w/a.w,h/a.h);sketch(this,a,x+(w-a.w*k)/2,y+(h-a.h*k)/2,k);return this}
  photo(im,x,y,w,h){if(im)return this.art(im,x,y,w,h);this.rect(x,y,w,h,{stroke:RED,w:.7,dash:'3 3'});return this.text(x+w/2,y+h/2+4,'Photo',11,{a:'m',c:RED})}
@@ -15,7 +15,7 @@ class Page{constructor(name){this.name=name;this.o=[]}
 }
 /* ---------- header, measured from 28504 file ---------- */
 function header(p,s,first,n){
- const lab=(x,y,l,v)=>{p.text(x,y,l+' ',11,{b:1});p.text(x+tw(l+' ',11,1),y,v,11)};
+ const lab=(x,y,l,v)=>{const a=tw(l+' ',11,1),room=(x>599?833:597)-x-a,w=tw(v,11);p.text(x,y,l+' ',11,{b:1});p.text(x+a,y,v,w>room?Math.max(4,11*room/w):11)};
  const st=[s.style,s.group].filter(Boolean).join(' '),w={fill:'#ffffff'};
  if(first){p.rect(8,8,92,81,w).rect(100,8,499,15,w).rect(100,23,499,18,w).rect(100,41,499,17,w).rect(100,58,499,31,w);
   [[8,15],[23,18],[41,17],[58,15],[73,16]].forEach(r=>p.rect(599,r[0],236,r[1],w));p.rect(8,89,827,14,{fill:'#030404'});
