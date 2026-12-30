@@ -1,0 +1,77 @@
+{
+ "name": "tikei-mutzar",
+ "version": "1.0.0",
+ "description": "Garment tech pack builder",
+ "author": "pmerlich",
+ "private": true,
+ "main": "main.js",
+ "scripts": {
+  "start": "electron .",
+  "dist": "electron-builder --win --x64 --publish never"
+ },
+ "dependencies": {
+  "electron-updater": "6.8.11"
+ },
+ "devDependencies": {
+  "electron": "45.8.3",
+  "electron-builder": "26.18.0",
+  "pdfjs-dist": "6.5.438"
+ },
+ "productName": "Tikei Mutzar",
+ "updates": {
+  "owner": "pmerlich",
+  "repo": "tikei-mutzar"
+ },
+ "build": {
+  "appId": "com.tikeimutzar.app",
+  "productName": "Tikei Mutzar",
+  "directories": {
+   "output": "dist",
+   "buildResources": "build"
+  },
+  "files": [
+   "main.js",
+   "preload.js",
+   "engines.js",
+   "updates.js",
+   "package.json",
+   "ui/**/*"
+  ],
+  "electronLanguages": [
+   "he",
+   "en-US"
+  ],
+  "publish": [
+   {
+    "provider": "github",
+    "owner": "pmerlich",
+    "repo": "tikei-mutzar"
+   }
+  ],
+  "win": {
+   "target": [
+    {
+     "target": "nsis",
+     "arch": [
+      "x64"
+     ]
+    }
+   ],
+   "icon": "build/icon.ico",
+   "artifactName": "Tikei-Mutzar-Setup-${version}.${ext}"
+  },
+  "nsis": {
+   "oneClick": true,
+   "perMachine": false,
+   "createDesktopShortcut": true,
+   "shortcutName": "תיקי מוצר",
+   "uninstallDisplayName": "תיקי מוצר",
+   "language": "1037",
+   "installerLanguages": [
+    "he_IL"
+   ],
+   "unicode": true,
+   "deleteAppDataOnUninstall": false
+  }
+ }
+}

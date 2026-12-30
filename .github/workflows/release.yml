@@ -1,0 +1,39 @@
+name: Release
+run-name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx electron-builder --win --x64 --publish never
+      - name: Install and start once
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/*Setup*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter 'Tikei Mutzar.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'The program was not installed' }
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep 20
+          $p.Refresh()
+          if ($p.HasExited) { throw "The program closed with code $($p.ExitCode)" }
+          if (-not (Get-Process 'Tikei Mutzar' | Where-Object MainWindowTitle)) { throw 'No window opened' }
+          Get-Process 'Tikei Mutzar' | Stop-Process -Force
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $files = @(Get-ChildItem dist/*Setup*.exe, dist/*.blockmap, dist/latest.yml | ForEach-Object FullName)
+          gh release create "v$v" @files --title $v --generate-notes --target $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
